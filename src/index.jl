@@ -142,17 +142,13 @@ const INDEX_MAGIC = "BonitoFiles index 1\n"
 index_file(cache::String, root::String) = joinpath(cache, "index", bytes2hex(SHA.sha1(root)) * ".bin")
 
 function save(ix::FileIndex, file::String)
-    mkpath(dirname(file))
-    tmp = file * ".tmp"
-    open(tmp, "w") do io
+    return replace_file(file) do io
         write(io, INDEX_MAGIC)
         write(io, Int64(ncodeunits(ix.root)), ix.root, ix.built, Int64(ix.unreadable))
         write(io, Int64(length(ix)), Int64(ncodeunits(ix.names)))
         write(io, ix.names, ix.offsets, ix.parents, ix.ends)
         write(io, ix.folders.chunks)
     end
-    mv(tmp, file; force = true)
-    return file
 end
 
 function load_index(file::String)

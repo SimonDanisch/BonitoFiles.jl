@@ -41,7 +41,8 @@ end
 function FilesContext(; cache::AbstractString = default_cache_dir(), state::AbstractString = default_state_file(),
                       trash::Trash = system_trash(), index_max_age::Real = 600)
     return FilesContext(String(cache), load_user_state(String(state)), History(trash),
-                        ThumbnailCache(joinpath(cache, "thumbnails")), Dict{String,IndexSlot}(), ReentrantLock(),
+                        ThumbnailCache(joinpath(cache, "thumbnails"); tools = MediaTools(joinpath(cache, "media-tools"))),
+                        Dict{String,IndexSlot}(), ReentrantLock(),
                         nothing, Float64(index_max_age))
 end
 

@@ -30,7 +30,9 @@ open the page may do that, behind a login when it is on a network.
 - **Two views**, a list and a mosaic, each with its own icon size (the slider,
   or Ctrl + mouse wheel).
 - **Thumbnails** of pictures, videos, PDFs and 3D models, made once per file
-  version and kept on disk, so a folder seen once shows them at once.
+  version and kept on disk, so a folder seen once shows them at once. Those of
+  videos and PDFs need `ffmpeg` and `pdftoppm`: the installed ones are used, else
+  they are fetched when the first such file is shown (235 MB, once).
 - **Previews** of pictures, videos, sound, PDFs, web pages, 3D models (turn,
   zoom, wireframe), code with syntax colors, Markdown, CSV tables and Jupyter
   notebooks. Enter or a double click shows a file over the whole explorer.

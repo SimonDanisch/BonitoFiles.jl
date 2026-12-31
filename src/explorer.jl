@@ -21,14 +21,17 @@ mutable struct ExplorerState
     dir::String
     const back::Vector{String}
     const forward::Vector{String}
+    # View settings this app starts with instead of the user's, until they
+    # change them there. Shared by its views.
+    const view::Dict{String,Any}
     const lock::ReentrantLock
 end
 
-ExplorerState(context::FilesContext, root::String, dir::String) =
-    ExplorerState(context, root, dir, String[], String[], ReentrantLock())
+ExplorerState(context::FilesContext, root::String, dir::String, view::Dict{String,Any}) =
+    ExplorerState(context, root, dir, String[], String[], view, ReentrantLock())
 
 Base.copy(s::ExplorerState) =
-    @lock s.lock ExplorerState(s.context, s.root, s.dir, copy(s.back), copy(s.forward), ReentrantLock())
+    @lock s.lock ExplorerState(s.context, s.root, s.dir, copy(s.back), copy(s.forward), s.view, ReentrantLock())
 
 # Keep `s`'s place in `latest`, for the next view to start from.
 function remember!(latest::ExplorerState, s::ExplorerState)
@@ -109,6 +112,9 @@ function Explorer(latest::ExplorerState, session::Session)
     on(session, slot.version) do _
         rerun_search(e)
     end
+    on(session, latest.context.thumbnails.tools.status) do _
+        send_tools(e)
+    end
     on(session.on_close) do closed
         closed && close(e)
     end
@@ -131,19 +137,39 @@ function Base.close(e::Explorer)
 end
 
 """
-    explorer(root = pwd(); start = root, context = files_context()) -> App
+    explorer(root = pwd(); start = root, layout = :last, context = files_context()) -> App
 
 A file explorer showing the folder `root` and everything under it, opened at
 `start`. Return it from a Bonito app, display it, or return it from
 `bt_julia_eval` in BonitoAgents (⤢ opens it in a tab of its own).
 `explorer("/")` is the whole disk.
+
+`layout` is what it starts with: `:list`, `:mosaic`, `:contents` (a mosaic when most
+files in the folder have a picture to show: images, videos, PDFs, 3D models) or
+`:last`, the one used last.
 """
-function explorer(root::AbstractString = pwd(); start::AbstractString = root, context::FilesContext = files_context())
+function explorer(root::AbstractString = pwd(); start::AbstractString = root, layout::Symbol = :last,
+                  context::FilesContext = files_context())
     root, start = clean_path(root), clean_path(start)
     isdir(root) || throw(ArgumentError("$root is not a folder"))
     within(root, start) || throw(ArgumentError("$start is not inside $root"))
-    state = ExplorerState(context, root, isdir(start) ? start : dirname(start))
+    dir = isdir(start) ? start : dirname(start)
+    state = ExplorerState(context, root, dir, starting_view(dir, layout))
     return App(session -> Explorer(state, session); title = "Files · " * root)
+end
+
+function starting_view(dir::String, layout::Symbol)
+    layout === :contents && (layout = mostly_pictures(dir) ? :mosaic : :list)
+    layout === :last && return Dict{String,Any}()
+    layout === :list && return Dict{String,Any}("layout" => "list")
+    layout === :mosaic && return Dict{String,Any}("layout" => "grid")
+    throw(ArgumentError("layout is :list, :mosaic, :contents or :last, not $(repr(layout))"))
+end
+
+function mostly_pictures(dir::String)
+    kinds = [file_kind(name) for name in readdir(dir) if !startswith(name, '.') && !isdir(joinpath(dir, name))]
+    pictures = count(k -> k isa Union{ImageKind,ConvertedImageKind,VideoKind,PDFKind,MeshKind}, kinds)
+    return 2 * pictures > length(kinds)
 end
 
 # ── Talking to the browser ──────────────────────────────────────────────────
@@ -186,10 +212,13 @@ checked_paths(e::Explorer, paths) = String[checked_path(e, p) for p in paths]
 # ── Folders ─────────────────────────────────────────────────────────────────
 
 function handle(e::Explorer, ::Val{:ready}, msg)
-    send(e; type = "settings", view = @lock(context(e).user.lock, copy(context(e).user.view)),
+    view = @lock(context(e).user.lock, copy(context(e).user.view))
+    @lock e.latest.lock merge!(view, e.latest.view)
+    send(e; type = "settings", view,
          root = e.state.root, separator = "/")
     show_dir(e, current_dir(e); history = false)
     send_undo(e)
+    send_tools(e)
 end
 
 function handle(e::Explorer, ::Val{:navigate}, msg)
@@ -369,6 +398,7 @@ end
 
 function handle(e::Explorer, ::Val{:view}, msg)
     user = context(e).user
+    @lock e.latest.lock delete!(e.latest.view, String(msg["key"]))
     set_view!(user, String(msg["key"]), msg["value"])
     save(user)
 end
@@ -444,6 +474,10 @@ function thumbnail_message(e::Explorer, path::String, px::Int, key::String)
     end
     return item
 end
+
+# What the tools for thumbnails are doing. Once that is nothing, the browser asks
+# again for those that waited for them.
+send_tools(e::Explorer) = send(e; type = "tools", message = context(e).thumbnails.tools.status[])
 
 function flush_thumbnails(e::Explorer)
     items = @lock e.thumb_lock begin

@@ -2,7 +2,8 @@
 # explorer on a demo folder, driven by Kuroko in a headless Electron. They are
 # not in the repository; CI publishes them with the docs.
 using BonitoFiles, Bonito, Kuroko, Pkg
-using BonitoFiles: FFMPEG_jll, FreedesktopTrash
+using BonitoFiles: FreedesktopTrash
+import FFMPEG_jll
 import Sockets
 
 # Pictures, 3D models and tables from Makie's assets, and a few files made here.

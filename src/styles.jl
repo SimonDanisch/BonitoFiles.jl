@@ -12,9 +12,9 @@ const KIND_COLORS = Dict(0 => "#e0a526", 1 => "var(--bw-text-muted)", 2 => "#2f8
 
 const FILES_STYLES = Styles(
     BonitoWidgets.THEME_STYLES, BonitoWidgets.BUTTON_STYLES, BonitoWidgets.MENU_STYLES,
-    CSS(".bf-host", "height" => "100%", "min-height" => "0"),
+    CSS(".bf-host", "height" => "100%", "min-height" => "0", "container" => "bf-host / inline-size"),
     CSS(".bf-root",
-        "display" => "flex", "flex-direction" => "column", "height" => "100%", "min-height" => "420px",
+        "display" => "flex", "flex-direction" => "column", "height" => "100%", "min-height" => "var(--bf-min-height, 420px)",
         "box-sizing" => "border-box", "position" => "relative", "overflow" => "hidden", "outline" => "none",
         "font-family" => "var(--bw-font)", "font-size" => "var(--bw-font-size-ui)",
         "color" => "var(--bw-text)", "background" => "var(--bw-bg-panel)",
@@ -76,7 +76,7 @@ const FILES_STYLES = Styles(
         "border-left" => "1px solid var(--bw-border)", "touch-action" => "none"),
     CSS(".bf-split:hover", "background" => "var(--bw-accent-bg)"),
     CSS(".bf-content", "flex" => "1", "min-width" => "0", "display" => "flex", "flex-direction" => "column",
-        "position" => "relative"),
+        "position" => "relative", "container" => "bf-list / inline-size"),
     CSS(".bf-banner",
         "padding" => "5px 10px", "background" => "var(--bw-accent-bg)", "font-size" => "var(--bw-font-size-sm)",
         "border-bottom" => "1px solid var(--bw-border)", "white-space" => "nowrap", "overflow" => "hidden",
@@ -250,6 +250,25 @@ const FILES_STYLES = Styles(
         "font-size" => "var(--bw-font-size-xs)", "color" => "var(--bw-text-muted)", "pointer-events" => "none"),
     CSS(".bf-mesh-tools", "position" => "absolute", "top" => "6px", "right" => "6px", "display" => "flex", "gap" => "4px"),
     CSS(".bf-mesh-tools [data-on='1']", "background" => "var(--bw-accent-bg)", "color" => "var(--bw-accent)"),
+
+    # In a small place (a card in a chat, a phone) the files come first: the panes
+    # beside them go, then the columns nobody has room for. A file opened over
+    # the explorer shows as always.
+    CSS("@container bf-host (max-width: 860px)",
+        CSS(".bf-root:not(.bf-maximized) .bf-preview, .bf-split-preview, .bf-tool[data-action='preview']", "display" => "none"),
+        CSS(".bf-search", "width" => "38%")),
+    CSS("@container bf-host (max-width: 640px)",
+        CSS(".bf-sidebar, .bf-split-side", "display" => "none")),
+    CSS("@container bf-host (max-width: 460px)",
+        CSS(".bf-commands", "flex-wrap" => "wrap"),
+        CSS(".bf-tool[data-action='back'], .bf-tool[data-action='forward']", "display" => "none"),
+        CSS(".bf-scale", "display" => "none")),
+    CSS("@container bf-list (max-width: 520px)",
+        CSS(".bf-header, .bf-layout-list .bf-cell", "--bf-columns" => "minmax(0, 1fr) 80px"),
+        CSS(".bf-searching .bf-header, .bf-searching.bf-layout-list .bf-cell",
+            "--bf-columns" => "minmax(0, 1fr) minmax(0, 1fr) 80px"),
+        CSS(".bf-header > .bf-col-mtime, .bf-header > .bf-col-type, .bf-cell > .bf-col-mtime, .bf-cell > .bf-col-type",
+            "display" => "none")),
 
     # Status bar
     CSS(".bf-status",

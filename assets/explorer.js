@@ -18,6 +18,8 @@ const KIND = { FOLDER: 0, OTHER: 1, IMAGE: 2, CONVERTED: 3, VIDEO: 4, AUDIO: 5, 
                TEXT: 8, MARKDOWN: 9, TABLE: 10, NOTEBOOK: 11, HTML: 12, ARCHIVE: 13 };
 const KIND_NAMES = ["Folder", "File", "Image", "Image", "Video", "Audio", "PDF document", "3D model",
                     "Text", "Markdown", "Table", "Notebook", "Web page", "Archive"];
+// The kinds as the "bonitofiles:open" event names them.
+const KIND_IDS = Object.keys(KIND).map(k => k.toLowerCase());
 const THUMBNAILED = new Set([KIND.IMAGE, KIND.CONVERTED, KIND.VIDEO, KIND.PDF, KIND.MESH]);
 const FLAG_LINK = 1, FLAG_BROKEN = 2, FLAG_HIDDEN = 4;
 // thumbnails.jl :: THUMBNAIL_STEPS
@@ -85,6 +87,7 @@ class Thumbnails {
         this.urls = new Map();        // key -> blob URL
         this.latest = new Map();      // path|mtime -> blob URL
         this.none = new Set();        // keys without a thumbnail
+        this.waiting = new Set();     // keys whose tool Julia is fetching
     }
     get(key) { return this.urls.get(key); }
     put(key, version, blob) {
@@ -179,6 +182,7 @@ export class Explorer {
             case "search_error": return this.onSearchError(msg);
             case "undo": return this.onUndo(msg);
             case "status": return this.status(msg.message);
+            case "tools": return this.onTools(msg.message);
             case "error": return this.showError(msg.message);
             case "navigate_error": return this.onNavigateError(msg);
             case "progress": return this.onProgress(msg);
@@ -432,7 +436,7 @@ export class Explorer {
         for (let pos = from; pos < to; pos++) {
             const i = this.order[pos];
             const k = this.thumbnailKey(i);
-            if (!k || this.thumbs.get(k.key) || this.thumbs.none.has(k.key) || this.meshQueue.some(m => m.key === k.key)) continue;
+            if (!k || this.thumbs.get(k.key) || this.thumbs.none.has(k.key) || this.thumbs.waiting.has(k.key) || this.meshQueue.some(m => m.key === k.key)) continue;
             items.push([e.paths[i], k.px, k.key]);
         }
         const wanted = items.map(x => x[2]).join("\n");
@@ -448,6 +452,7 @@ export class Explorer {
                 this.meshQueue.push(item);
                 continue;
             }
+            if (item.mime === "waiting") { this.thumbs.waiting.add(item.key); continue; }
             if (!item.mime) { this.thumbs.none.add(item.key); continue; }
             // A Uint8Array from the wire can be a view into a larger buffer.
             const data = item.data.slice();
@@ -455,6 +460,15 @@ export class Explorer {
         }
         this.thumbWanted = "";
         this.renderMeshes();
+        this.schedule();
+    }
+
+    onTools(message) {
+        if (message || this.toolsMessage) this.status(message);
+        this.toolsMessage = message;
+        if (message) return;
+        this.thumbs.waiting.clear();
+        this.thumbWanted = "";
         this.schedule();
     }
 
@@ -580,7 +594,11 @@ export class Explorer {
             return this.navigate(dirName(path), [baseName(path)]);
         }
         this.select(path);
-        this.maximize(true);
+        // A page around the explorer can open the file its own way: it cancels
+        // this event.
+        const ask = new CustomEvent("bonitofiles:open", {
+            bubbles: true, cancelable: true, detail: { path, kind: KIND_IDS[this.entries.kinds[i]] } });
+        if (this.root.dispatchEvent(ask)) this.maximize(true);
     }
 
     maximize(on) {

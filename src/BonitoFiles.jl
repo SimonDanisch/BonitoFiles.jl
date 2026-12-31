@@ -14,15 +14,14 @@ using Observables: Observable, on
 import BonitoWidgets
 import ColorTypes
 import Dates
-import FFMPEG_jll
 import FileWatching
 import FixedPointNumbers
 import JSON
 import JpegTurbo
 import Markdown
 import PNGFiles
-import Poppler_jll
 import SHA
+import TOML
 
 export explorer, FilesContext, files_context
 
@@ -32,6 +31,7 @@ include("userstate.jl")
 include("trash.jl")
 include("operations.jl")
 include("index.jl")
+include("media_tools.jl")
 include("thumbnails.jl")
 include("context.jl")
 include("icons.jl")

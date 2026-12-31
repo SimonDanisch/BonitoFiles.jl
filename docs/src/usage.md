@@ -3,7 +3,7 @@
 ## Opening an explorer
 
 ```julia
-explorer(root; start = root, context = files_context())
+explorer(root; start = root, layout = :last, context = files_context())
 ```
 
 shows the folder `root` and everything below it, opened at `start`. The page
@@ -11,7 +11,12 @@ can only ask for paths below `root` (a symbolic link below it is followed
 wherever it points). Each browser tab that opens the app has its own folder,
 selection and back/forward history; a new one (a reload, the app opened in
 another tab) starts where the last one was. They share one
-[`FilesContext`](@ref).
+[`FilesContext`](@ref). `layout` is `:list`, `:mosaic`, `:last` (the one used
+last), or `:contents`: a mosaic for a folder of pictures, videos or 3D models,
+else a list.
+
+In a small place, a card in a page or a phone, the preview pane, the favorites
+and some columns make room for the files.
 
 ### In BonitoAgents
 
@@ -36,6 +41,22 @@ files = explorer(homedir())
 app = App() do
     DOM.div(DOM.h1("My files"), DOM.div(files; style = Styles("height" => "80vh")))
 end
+```
+
+It is at least 420 pixels high, unless a CSS variable around it says otherwise
+(`--bf-min-height`).
+
+Enter or a double click shows a file over the whole explorer. A page that wants
+to open some files itself cancels the `bonitofiles:open` event, which bubbles up
+from the explorer. Its `detail` has the file's `path` and `kind` (`text`,
+`markdown`, `table`, `image`, `video`, `pdf`, `mesh`, `other`, ...):
+
+```js
+element.addEventListener("bonitofiles:open", event => {
+    if (event.detail.kind !== "text") return;
+    event.preventDefault();
+    edit(event.detail.path);
+});
 ```
 
 ## What explorers share
@@ -76,7 +97,9 @@ network filesystems (`/proc`, `/sys`, NFS, ...) are not indexed.
 
 Pictures are scaled with JpegTurbo and PNGFiles; other picture formats
 (`webp`, `heic`, `tiff`, `hdr`, ...) and videos with ffmpeg, PDFs with
-pdftoppm (all shipped as JLL packages, nothing to install). 3D models (`stl`,
+pdftoppm. The ones installed on the machine are used. Without them, the first
+such file fetches both once (235 MB, into the cache folder) and shows its icon
+until they are there. 3D models (`stl`,
 `obj` with its `.mtl` and textures, `ply`, `off`, `glb`, `gltf`) are rendered
 by the browser and sent back. A thumbnail is kept per file version and size,
 on disk and the most recent in memory; a file that can't have one (a broken

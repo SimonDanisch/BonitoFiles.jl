@@ -1,7 +1,24 @@
 # What the explorer remembers between runs: pinned favorites, how often and how
 # recently each folder was opened (for "Most used"), and the view settings. One
-# JSON file, rewritten whole (it is small) through a temporary file and a rename,
-# so a crash mid-write leaves the previous version.
+# JSON file, rewritten whole (it is small).
+
+"""
+    replace_file(write_to, file)
+
+Write `file` anew with `write_to(io)`. It lands in a temporary file of this one
+write, renamed at the end: a crash leaves the previous version, and explorers
+that write at the same time, in other processes too, don't touch each other's.
+"""
+function replace_file(write_to, file::String)
+    tmp = tempname(mkpath(dirname(file)))
+    try
+        open(write_to, tmp, "w")
+        Base.rename(tmp, file)
+    finally
+        rm(tmp; force = true)
+    end
+    return file
+end
 
 # A folder's use: a score that halves every `half_life` without visits, plus one
 # per visit, so a folder used daily last month ranks below one used today.
@@ -48,14 +65,13 @@ end
 
 function save(s::UserState)
     s.file === nothing && return s
-    data = @lock s.lock Dict(
-        "favorites" => copy(s.favorites),
-        "visits" => Dict(p => Dict("score" => v.score, "last" => v.last) for (p, v) in s.visits),
-        "view" => copy(s.view))
-    mkpath(dirname(s.file))
-    tmp = s.file * ".tmp"
-    write(tmp, JSON.json(data))
-    mv(tmp, s.file; force = true)
+    # Written under the lock: of two saves the later one is what stays.
+    @lock s.lock begin
+        data = Dict("favorites" => s.favorites,
+                    "visits" => Dict(p => Dict("score" => v.score, "last" => v.last) for (p, v) in s.visits),
+                    "view" => s.view)
+        replace_file(io -> print(io, JSON.json(data)), s.file)
+    end
     return s
 end
 

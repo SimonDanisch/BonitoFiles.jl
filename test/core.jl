@@ -200,6 +200,15 @@ end
     @test_throws r"no view setting" BonitoFiles.set_view!(s2, "bogus", 1)
 end
 
+@testset "two explorers save at the same time" begin
+    s = UserState(joinpath(mktempdir(), "state.json"))
+    @sync for i in 1:100
+        Threads.@spawn (record_visit!(s, "/folder/$i"); save(s))
+    end
+    @test length(load_user_state(s.file).visits) == 100
+    @test readdir(dirname(s.file)) == ["state.json"]
+end
+
 @testset "files a 3D model names" begin
     dir = mkpath(joinpath(mktempdir(), "model"))
     mkpath(joinpath(dir, "textures"))

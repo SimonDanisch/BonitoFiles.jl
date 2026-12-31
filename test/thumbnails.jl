@@ -1,8 +1,8 @@
 # Thumbnails: made per kind, cached in memory and on disk per file version and
 # size step, and a marker with the reason for files that can't have one.
 using BonitoFiles, Test
-using BonitoFiles: ThumbnailCache, Thumbnail, thumbnail, store_thumbnail!, thumbnail_step, thumbnail_key, jpeg_size,
-    NO_THUMBNAIL, BROWSER_THUMBNAIL, JpegTurbo, PNGFiles, FFMPEG_jll, ColorTypes, FixedPointNumbers
+using BonitoFiles: MediaTools, find_tool, ThumbnailCache, Thumbnail, thumbnail, store_thumbnail!, thumbnail_step, thumbnail_key, jpeg_size,
+    NO_THUMBNAIL, BROWSER_THUMBNAIL, WAITING_THUMBNAIL, JpegTurbo, PNGFiles, ColorTypes, FixedPointNumbers
 using BonitoFiles.ColorTypes: RGB, RGBA
 using BonitoFiles.FixedPointNumbers: N0f8
 
@@ -98,9 +98,40 @@ end
         @test t.mime == "image/svg+xml" && t.data == read(svg)
     end
 
+    @testset "the tools for videos and PDFs" begin
+        # A machine without them: fetched once, when the first such file shows up.
+        bare = ThumbnailCache(joinpath(dir, "bare"))
+        pdf = write_pdf(joinpath(dir, "first.pdf"))
+        small = joinpath(dir, "small.bmp")
+        write(small, "BM, a picture the browser draws itself")
+        withenv("PATH" => "") do
+            @test find_tool(bare.tools, "pdftoppm") === nothing
+            drawn = thumbnail(bare, small, 64)
+            @test drawn.mime == "image/bmp" && drawn.data == read(small)
+            @test bare.tools.status[] == ""                            # nothing fetched for that
+            @test thumbnail(bare, pdf, 64) === WAITING_THUMBNAIL
+            @test occursin("once", bare.tools.status[])
+            @test timedwait(() -> bare.tools.status[] == "", 600) === :ok
+            @test thumbnail(bare, pdf, 64).mime == "image/jpeg"
+            # Another process finds the fetched ones.
+            again = MediaTools(bare.tools.dir)
+            @test find_tool(again, "ffmpeg") !== nothing && find_tool(again, "pdftoppm") !== nothing
+        end
+        # One that can't fetch them says so, and leaves it for a while.
+        blocked = MediaTools(joinpath(write_pdf(joinpath(dir, "a file")), "tools"))
+        @test_logs (:error, r"failed") match_mode = :any begin
+            BonitoFiles.fetch_tools!(blocked)
+            @test timedwait(() -> startswith(blocked.status[], "No thumbnails"), 60) === :ok
+        end
+        BonitoFiles.fetch_tools!(blocked)
+        @test !blocked.fetching
+        merge!(cache.tools.commands, BonitoFiles.fetched_tools(bare.tools.dir))
+    end
+
     @testset "video" begin
         video = joinpath(dir, "clip.mp4")
-        run(`$(FFMPEG_jll.ffmpeg()) -v error -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -pix_fmt yuv420p $video`)
+        ffmpeg = find_tool(cache.tools, "ffmpeg")
+        run(`$ffmpeg -v error -f lavfi -i testsrc=duration=1:size=320x240:rate=10 -pix_fmt yuv420p $video`)
         t = thumbnail(cache, video, 64)
         @test t.mime == "image/jpeg" && picture_size(t) == (48, 64)
     end

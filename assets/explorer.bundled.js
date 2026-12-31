@@ -34,6 +34,7 @@ const KIND_NAMES = [
     "Web page",
     "Archive"
 ];
+const KIND_IDS = Object.keys(KIND).map((k)=>k.toLowerCase());
 const THUMBNAILED = new Set([
     KIND.IMAGE,
     KIND.CONVERTED,
@@ -174,6 +175,7 @@ class Thumbnails {
         this.urls = new Map();
         this.latest = new Map();
         this.none = new Set();
+        this.waiting = new Set();
     }
     get(key) {
         return this.urls.get(key);
@@ -319,6 +321,8 @@ class Explorer {
                 return this.onUndo(msg);
             case "status":
                 return this.status(msg.message);
+            case "tools":
+                return this.onTools(msg.message);
             case "error":
                 return this.showError(msg.message);
             case "navigate_error":
@@ -594,7 +598,7 @@ class Explorer {
         for(let pos = from; pos < to; pos++){
             const i = this.order[pos];
             const k = this.thumbnailKey(i);
-            if (!k || this.thumbs.get(k.key) || this.thumbs.none.has(k.key) || this.meshQueue.some((m)=>m.key === k.key)) continue;
+            if (!k || this.thumbs.get(k.key) || this.thumbs.none.has(k.key) || this.thumbs.waiting.has(k.key) || this.meshQueue.some((m)=>m.key === k.key)) continue;
             items.push([
                 e.paths[i],
                 k.px,
@@ -616,6 +620,10 @@ class Explorer {
                 this.meshQueue.push(item);
                 continue;
             }
+            if (item.mime === "waiting") {
+                this.thumbs.waiting.add(item.key);
+                continue;
+            }
             if (!item.mime) {
                 this.thumbs.none.add(item.key);
                 continue;
@@ -629,6 +637,14 @@ class Explorer {
         }
         this.thumbWanted = "";
         this.renderMeshes();
+        this.schedule();
+    }
+    onTools(message) {
+        if (message || this.toolsMessage) this.status(message);
+        this.toolsMessage = message;
+        if (message) return;
+        this.thumbs.waiting.clear();
+        this.thumbWanted = "";
         this.schedule();
     }
     async renderMeshes() {
@@ -763,7 +779,15 @@ class Explorer {
             ]);
         }
         this.select(path);
-        this.maximize(true);
+        const ask = new CustomEvent("bonitofiles:open", {
+            bubbles: true,
+            cancelable: true,
+            detail: {
+                path,
+                kind: KIND_IDS[this.entries.kinds[i]]
+            }
+        });
+        if (this.root.dispatchEvent(ask)) this.maximize(true);
     }
     maximize(on) {
         this.maximized = on;

@@ -17,6 +17,8 @@ struct Thumbnail
 end
 
 const NO_THUMBNAIL = Thumbnail("", UInt8[])
+# The tool that makes it is being fetched: ask again when it is here.
+const WAITING_THUMBNAIL = Thumbnail("waiting", UInt8[])
 
 # Thumbnail sizes (the longer side, in pixels): a request is rounded up to one.
 const THUMBNAIL_STEPS = (64, 128, 256, 512, 1024, 2048)
@@ -29,9 +31,10 @@ mutable struct ThumbnailCache
     const order::Vector{String}          # memory's keys, oldest first
     bytes::Int
     const limit::Int                     # bytes kept in memory
+    const tools::MediaTools
 end
-ThumbnailCache(dir::String; limit = 128 * 1024^2) =
-    ThumbnailCache(dir, ReentrantLock(), Dict{String,Thumbnail}(), String[], 0, limit)
+ThumbnailCache(dir::String; limit = 128 * 1024^2, tools::MediaTools = MediaTools(joinpath(dir, "media-tools"))) =
+    ThumbnailCache(dir, ReentrantLock(), Dict{String,Thumbnail}(), String[], 0, limit, tools)
 
 thumbnail_key(path::String, mtime::Float64, size::Float64, step::Int) =
     bytes2hex(SHA.sha1(string(path, '\0', mtime, '\0', size, '\0', step)))
@@ -65,11 +68,10 @@ function from_disk(c::ThumbnailCache, key::String)
 end
 
 function to_disk(c::ThumbnailCache, key::String, t::Thumbnail, reason::String)
-    folder = mkpath(joinpath(c.dir, key[1:2]))
+    folder = joinpath(c.dir, key[1:2])
     file = joinpath(folder, key * "." * (isempty(t.data) ? "none" : THUMBNAIL_EXTENSIONS[t.mime]))
-    tmp = file * ".tmp" * string(objectid(t); base = 16)
-    write(tmp, isempty(t.data) ? Vector{UInt8}(reason) : t.data)
-    mv(tmp, file; force = true)
+    replace_file(io -> write(io, isempty(t.data) ? reason : t.data), file)
+    return nothing
 end
 
 """
@@ -89,8 +91,18 @@ function thumbnail(c::ThumbnailCache, path::String, px::Integer)
     stored === nothing || return remember!(c, key, stored)
     kind = file_kind(basename(path))
     made_in_browser(kind) && return BROWSER_THUMBNAIL
+    name = tool_for(kind, path)
+    tool = isempty(name) ? `` : find_tool(c.tools, name)
+    if tool === nothing
+        # A small picture is one the browser can shrink itself. Not kept on disk:
+        # it gets a thumbnail once the tool is here.
+        mime = get(DRAWN_BY_BROWSER, extension(basename(path)), "")
+        isempty(mime) || filesize(st) > 2 * 1024^2 || return remember!(c, key, Thumbnail(mime, read(path)))
+        fetch_tools!(c.tools)
+        return WAITING_THUMBNAIL
+    end
     made, reason = try
-        something(make_thumbnail(kind, path, step), NO_THUMBNAIL), "no thumbnail for this kind"
+        something(make_thumbnail(kind, tool, path, step), NO_THUMBNAIL), "no thumbnail for this kind"
     catch e
         # A mistake in this code is a bug to see, not a file without a picture.
         e isa Union{InterruptException,MethodError,UndefVarError,TypeError} && rethrow()
@@ -173,9 +185,20 @@ end
 
 # ── Per kind ────────────────────────────────────────────────────────────────
 
-make_thumbnail(::FileKind, path::String, step::Int) = nothing
+# The tool that makes the thumbnail of a file, "" when none is needed.
+tool_for(::FileKind, path::String) = ""
+tool_for(::Union{VideoKind,ConvertedImageKind}, path::String) = "ffmpeg"
+tool_for(::PDFKind, path::String) = "pdftoppm"
+tool_for(::ImageKind, path::String) = haskey(DRAWN_BY_BROWSER, extension(basename(path))) ? "ffmpeg" : ""
 
-function make_thumbnail(::ImageKind, path::String, step::Int)
+# Pictures no package here decodes, but the browser does.
+const DRAWN_BY_BROWSER = Dict("gif" => "image/gif", "webp" => "image/webp", "avif" => "image/avif",
+                              "bmp" => "image/bmp", "ico" => "image/x-icon", "apng" => "image/apng")
+
+# `tool` is how to run `tool_for(kind, path)`.
+make_thumbnail(::FileKind, tool::Cmd, path::String, step::Int) = nothing
+
+function make_thumbnail(::ImageKind, tool::Cmd, path::String, step::Int)
     ext = extension(basename(path))
     if ext in ("jpg", "jpeg", "jfif")
         # The decoder scales by 1/8 steps itself: a 24 MP photo decodes small.
@@ -189,7 +212,7 @@ function make_thumbnail(::ImageKind, path::String, step::Int)
         # The browser draws it at any size (an <img> runs none of its scripts).
         return filesize(path) <= 2 * 1024^2 ? Thumbnail("image/svg+xml", read(path)) : nothing
     end
-    return ffmpeg_thumbnail(path, step)
+    return ffmpeg_thumbnail(tool, path, step)
 end
 
 # A JPEG's height and width, from its frame header; `nothing` when there is
@@ -217,20 +240,21 @@ function jpeg_size(io::IO)
     return nothing
 end
 
-make_thumbnail(::ConvertedImageKind, path::String, step::Int) = ffmpeg_thumbnail(path, step)
+make_thumbnail(::ConvertedImageKind, tool::Cmd, path::String, step::Int) = ffmpeg_thumbnail(tool, path, step)
 
 # `thumbnail` picks a frame that shows something out of the first 30 (not the
 # black one a video so often starts with).
-make_thumbnail(::VideoKind, path::String, step::Int) = ffmpeg_thumbnail(path, step; filter = "thumbnail=30,")
+make_thumbnail(::VideoKind, tool::Cmd, path::String, step::Int) =
+    ffmpeg_thumbnail(tool, path, step; filter = "thumbnail=30,")
 
-function make_thumbnail(::PDFKind, path::String, step::Int)
-    data = run_output(`$(Poppler_jll.pdftoppm()) -f 1 -l 1 -scale-to $step -jpeg -singlefile $path`)
+function make_thumbnail(::PDFKind, tool::Cmd, path::String, step::Int)
+    data = run_output(`$tool -f 1 -l 1 -scale-to $step -jpeg -singlefile $path`)
     return Thumbnail("image/jpeg", data)
 end
 
-function ffmpeg_thumbnail(path::String, step::Int; filter = "")
+function ffmpeg_thumbnail(ffmpeg::Cmd, path::String, step::Int; filter = "")
     scale = "scale=w=$step:h=$step:force_original_aspect_ratio=decrease"
-    data = run_output(`$(FFMPEG_jll.ffmpeg()) -v error -i $path -frames:v 1 -vf $(filter * scale) -f image2pipe -c:v mjpeg -q:v 3 -`)
+    data = run_output(`$ffmpeg -v error -i $path -frames:v 1 -vf $(filter * scale) -f image2pipe -c:v mjpeg -q:v 3 -`)
     isempty(data) && error("ffmpeg made no frame of $path")
     return Thumbnail("image/jpeg", data)
 end

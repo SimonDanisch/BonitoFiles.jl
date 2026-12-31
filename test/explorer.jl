@@ -49,6 +49,19 @@ function open_item(t, name)
     click(cell(t, name); count = 2, human = false)
 end
 
+@testset "the layout an explorer starts with" begin
+    using BonitoFiles: starting_view
+    dir = mktempdir()
+    foreach(n -> touch(joinpath(dir, n)), ("a.png", "b.mp4", "notes.txt", ".hidden", ".other"))
+    mkdir(joinpath(dir, "folder"))
+    @test starting_view(dir, :contents) == Dict("layout" => "grid")      # two of three files
+    touch(joinpath(dir, "data.csv"))
+    @test starting_view(dir, :contents) == Dict("layout" => "list")
+    @test starting_view(dir, :mosaic) == Dict("layout" => "grid")
+    @test isempty(starting_view(dir, :last))
+    @test_throws ArgumentError explorer(dir; layout = :tiles)
+end
+
 @testset "explorer in a browser" begin
     base = mktempdir()
     root = make_browser_tree(joinpath(base, "tree"))
@@ -204,6 +217,27 @@ end
                     click(t["button" => r"^Delete$"]; human = false)
                     @test eventually(() -> !ispath(at("scrap.txt")) && labels(t) == entries)
                     @test !ispath(joinpath(base, "Trash", "files", "scrap.txt"))
+                end
+
+                @testset "opening a file" begin
+                    open_item(t, "script.jl")
+                    @test eventually(() -> has_class(t, ".bf-root", "bf-maximized"))
+                    press(t, "Escape")
+                    @test eventually(() -> !has_class(t, ".bf-root", "bf-maximized"))
+                    # A page around the explorer takes over the kinds it opens itself.
+                    evaluate(t, """(() => { window.opened = [];
+                        window.takeText = e => { window.opened.push(e.detail);
+                                                 if (e.detail.kind === 'text') e.preventDefault(); };
+                        document.addEventListener('bonitofiles:open', window.takeText); return true; })()""")
+                    open_item(t, "script.jl")
+                    @test eventually(() -> evaluate(t, "window.opened.length") == 1)
+                    @test evaluate(t, "window.opened[0].path + ' ' + window.opened[0].kind") == at("script.jl") * " text"
+                    @test !has_class(t, ".bf-root", "bf-maximized")
+                    open_item(t, "photo.jpg")
+                    @test eventually(() -> has_class(t, ".bf-root", "bf-maximized"))
+                    @test evaluate(t, "window.opened[1].kind") == "image"
+                    press(t, "Escape")
+                    evaluate(t, "document.removeEventListener('bonitofiles:open', window.takeText); true")
                 end
 
                 @testset "copy and paste" begin
@@ -381,6 +415,18 @@ end
                         @test eventually(() -> current(t2) == root)
                         press(t2, "Alt+ArrowLeft")
                         @test eventually(() -> current(t2) == at("folder a"))
+                    end
+                end
+
+                @testset "in a small place the files come first" begin
+                    new_tab(browser; url = "http://127.0.0.1:$port/", viewport = (420, 600)) do small
+                        @test eventually(() -> !isempty(labels(small)); timeout = 30)
+                        @test !isvisible(small[".bf-sidebar"]) && !isvisible(small[".bf-preview"])
+                        width = evaluate(small, "document.querySelector('.bf-cell:not([hidden]) .bf-col-name').getBoundingClientRect().width")
+                        @test width > 200
+                        # Opened, a file still takes the whole place.
+                        open_item(small, first(filter(contains('.'), labels(small))))
+                        @test eventually(() -> isvisible(small[".bf-preview"]))
                     end
                 end
 

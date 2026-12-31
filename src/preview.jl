@@ -84,6 +84,7 @@ preview_body(::ImageKind, session, cache, path, st) =
 # The browser can't draw these: a large JPEG made from it instead.
 function preview_body(::ConvertedImageKind, session, cache, path, st)
     t = thumbnail(cache, path, 2048)
+    t === WAITING_THUMBNAIL && return preview_message("The tool that shows this is being fetched. Select it again in a minute.")
     isempty(t.data) && return preview_message("No preview for this image")
     return DOM.div(DOM.img(; src = Bonito.url(session, Bonito.BinaryAsset(t.data, t.mime)), class = "bf-pv-image");
                    class = "bf-pv-media bf-checker")

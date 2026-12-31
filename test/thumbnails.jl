@@ -181,3 +181,24 @@ end
         @test_throws ArgumentError store_thumbnail!(cache, mesh, 128, Thumbnail("text/html", UInt8[1]))
     end
 end
+
+# The first folder a process shows: its thumbnails are the first use of the picture
+# libraries, on several threads at once.
+@testset "the first thumbnails of a process" begin
+    dir = mktempdir()
+    files = [joinpath(dir, "$i.$ext") for i in 1:4 for ext in ("png", "jpg")]
+    for f in files
+        endswith(f, "png") ? PNGFiles.save(f, gradient(30, 40)) : write(f, JpegTurbo.jpeg_encode(gradient(30, 40)))
+    end
+    script = joinpath(dir, "first.jl")
+    write(script, """
+        using BonitoFiles
+        cache = BonitoFiles.ThumbnailCache(popfirst!(ARGS))
+        tasks = [Threads.@spawn BonitoFiles.thumbnail(cache, f, 96) for f in ARGS]
+        println(count(t -> !isempty(fetch(t).data), tasks))
+        """)
+    for run in 1:3
+        cmd = `$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project()) $script $(joinpath(dir, "cache $run")) $files`
+        @test readchomp(cmd) == string(length(files))
+    end
+end

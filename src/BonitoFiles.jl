@@ -40,4 +40,9 @@ include("preview.jl")
 include("styles.jl")
 include("explorer.jl")
 
+# Opens the JPEG library while there is one thread using it. On Julia 1.12 the
+# first calls into it fail when several threads make them at once ("could not
+# load symbol"), and thumbnails are made on several.
+__init__() = (JpegTurbo.jpeg_encode(zeros(ColorTypes.RGB{FixedPointNumbers.N0f8}, 1, 1)); nothing)
+
 end

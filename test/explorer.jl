@@ -93,7 +93,8 @@ function check_drives(browser, ctx)
             @test eventually(() -> isvisible(t[".bf-error"]))
             @test occursin("C: can't be moved, renamed or deleted", inner_text(t[".bf-error"]))
             open_item(t, "C:")
-            @test eventually(() -> current(t) == "C:\\" && "Windows" in labels(t))
+            # Only the rows in view are in the page: "Windows" can be further down.
+            @test eventually(() -> current(t) == "C:\\" && !isempty(labels(t)) && labels(t) ⊆ readdir("C:\\"))
             press(t, "Alt+ArrowUp")
             @test eventually(() -> current(t) == "/" && selected(t) == ["C:"])
             # As one types it: any case, any slash.

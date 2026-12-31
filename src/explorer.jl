@@ -142,7 +142,7 @@ end
 A file explorer showing the folder `root` and everything under it, opened at
 `start`. Return it from a Bonito app, display it, or return it from
 `bt_julia_eval` in BonitoAgents (⤢ opens it in a tab of its own).
-`explorer("/")` is the whole disk.
+`explorer("/")` is the whole disk; on Windows, all drives.
 
 `layout` is what it starts with: `:list`, `:mosaic`, `:contents` (a mosaic when most
 files in the folder have a picture to show: images, videos, PDFs, 3D models) or
@@ -150,7 +150,7 @@ files in the folder have a picture to show: images, videos, PDFs, 3D models) or
 """
 function explorer(root::AbstractString = pwd(); start::AbstractString = root, layout::Symbol = :last,
                   context::FilesContext = files_context())
-    root, start = clean_path(root), clean_path(start)
+    root, start = spelled_on_disk(clean_path(root)), spelled_on_disk(clean_path(start))
     isdir(root) || throw(ArgumentError("$root is not a folder"))
     within(root, start) || throw(ArgumentError("$start is not inside $root"))
     dir = isdir(start) ? start : dirname(start)
@@ -209,13 +209,29 @@ end
 
 checked_paths(e::Explorer, paths) = String[checked_path(e, p) for p in paths]
 
+# What is about to go somewhere else, or away: never a whole drive.
+function movable_paths(e::Explorer, paths)
+    checked = checked_paths(e, paths)
+    for p in checked
+        is_top(p) && throw(ArgumentError("$(base_name(p)) can't be moved, renamed or deleted"))
+    end
+    return checked
+end
+
+# A folder that files are about to go into.
+function writable_dir(e::Explorer, path::AbstractString)
+    dir = checked_path(e, path)
+    Sys.iswindows() && dir == TOP && throw(ArgumentError("$(base_name(dir)) only holds drives: open one first"))
+    return dir
+end
+
 # ── Folders ─────────────────────────────────────────────────────────────────
 
 function handle(e::Explorer, ::Val{:ready}, msg)
     view = @lock(context(e).user.lock, copy(context(e).user.view))
     @lock e.latest.lock merge!(view, e.latest.view)
     send(e; type = "settings", view,
-         root = e.state.root, separator = "/")
+         root = e.state.root, separator = Base.Filesystem.path_separator)
     show_dir(e, current_dir(e); history = false)
     send_undo(e)
     send_tools(e)
@@ -223,6 +239,7 @@ end
 
 function handle(e::Explorer, ::Val{:navigate}, msg)
     path = checked_path(e, msg["path"])
+    ispath(path) && (path = spelled_on_disk(path))
     if isdir(path)
         show_dir(e, path; select = get(msg, "select", nothing))
     elseif ispath(path)
@@ -240,7 +257,7 @@ function handle(e::Explorer, ::Val{:back}, msg)
         pushfirst!(s.forward, s.dir)
         pop!(s.back)
     end
-    show_dir(e, target; history = false, select = [basename(current_dir(e))])
+    show_dir(e, target; history = false, select = [base_name(current_dir(e))])
 end
 
 function handle(e::Explorer, ::Val{:forward}, msg)
@@ -256,7 +273,7 @@ end
 function handle(e::Explorer, ::Val{:up}, msg)
     dir = current_dir(e)
     dir == e.state.root && return
-    show_dir(e, dirname(dir); select = [basename(dir)])
+    show_dir(e, parent_dir(dir); select = [base_name(dir)])
 end
 
 handle(e::Explorer, ::Val{:refresh}, msg) = send_listing(e; keep = true)
@@ -266,7 +283,7 @@ function show_dir(e::Explorer, dir::String; history = true, select = nothing)
     s = e.state
     # A folder that went away (deleted elsewhere) shows its closest parent.
     while !isdir(dir) && dir != s.root
-        dir = dirname(dir)
+        dir = parent_dir(dir)
     end
     @lock s.lock begin
         if history && dir != s.dir
@@ -299,6 +316,8 @@ end
 # watched, and listed again a moment after the last change.
 function watch!(e::Explorer, dir::String)
     stop_watching!(e)
+    # The drives of a computer are no folder to watch.
+    Sys.iswindows() && dir == TOP && return
     monitor = FileWatching.FolderMonitor(dir)
     e.watcher = monitor
     errormonitor(Threads.@spawn begin
@@ -329,7 +348,7 @@ end
 # folder whose names start with what follows the last '/'.
 function handle(e::Explorer, ::Val{:complete}, msg)
     text = String(msg["text"])
-    cut = findlast('/', text)
+    cut = findlast(in(SEPARATORS), text)
     cut === nothing && return send(e; type = "completion", gen = msg["gen"], base = "", items = Any[])
     base = text[1:cut]
     prefix = lowercase(text[nextind(text, cut):end])
@@ -337,7 +356,7 @@ function handle(e::Explorer, ::Val{:complete}, msg)
     items = Dict{String,Any}[]
     if within(e.state.root, dir) && isdir(dir)
         hidden = startswith(prefix, '.')
-        for entry in Base.Filesystem._readdirx(dir)
+        for entry in read_folder(dir)
             name = entry.name
             startswith(lowercase(name), prefix) || continue
             !hidden && startswith(name, '.') && continue
@@ -346,6 +365,8 @@ function handle(e::Explorer, ::Val{:complete}, msg)
         sort!(items; by = i -> (!i["folder"], lowercase(i["name"])))
         length(items) > 200 && resize!(items, 200)
     end
+    # A drive's path starts with the drive.
+    Sys.iswindows() && dir == TOP && (base = "")
     send(e; type = "completion", gen = msg["gen"], base = base, items = items)
 end
 
@@ -364,7 +385,7 @@ function refresh_sidebar!(e::Explorer)
 end
 
 sidebar_entry(path::String, group::String) =
-    DOM.div(kind_icon(FolderKind()), DOM.span(path == "/" ? "/" : basename(path); class = "bf-side-name");
+    DOM.div(kind_icon(FolderKind()), DOM.span(base_name(path); class = "bf-side-name");
             class = "bf-side-item", dataPath = path, dataGroup = group, title = path,
             draggable = group == "favorites" ? "true" : "false")
 
@@ -425,9 +446,12 @@ function handle(e::Explorer, ::Val{:thumbs}, msg)
     end
 end
 
+# `next_thumbnail!` takes the worker off the count when it finds nothing to do: a
+# request that comes right then must start another one.
 function thumbnail_worker(e::Explorer)
+    working = true
     try
-        while (job = next_thumbnail!(e)) !== nothing
+        while (working = (job = next_thumbnail!(e)) !== nothing)
             path, px, key = job
             item = thumbnail_message(e, path, px, key)
             schedule_flush = @lock e.thumb_lock begin
@@ -442,13 +466,16 @@ function thumbnail_worker(e::Explorer)
             schedule_flush && Timer(_ -> report_errors(() -> flush_thumbnails(e), e, "sending thumbnails"), 0.03)
         end
     finally
-        @lock e.thumb_lock e.thumb_workers -= 1
+        working && @lock e.thumb_lock e.thumb_workers -= 1
     end
 end
 
 function next_thumbnail!(e::Explorer)
     @lock e.thumb_lock begin
-        (isempty(e.thumb_queue) || e.closed) && return nothing
+        if isempty(e.thumb_queue) || e.closed
+            e.thumb_workers -= 1
+            return nothing
+        end
         job = popfirst!(e.thumb_queue)
         push!(e.thumb_busy, job[3])
         return job
@@ -510,7 +537,7 @@ end
 # ── Search ──────────────────────────────────────────────────────────────────
 
 # What a query means: a regex, case-sensitive only when it has a capital
-# letter; matched against whole paths when it has a '/'.
+# letter; matched against whole paths when it has a '/' (on Windows too).
 function search_regex(query::AbstractString)
     flags = any(isuppercase, query) ? "" : "i"
     return Regex(query, flags), occursin('/', query)
@@ -550,9 +577,10 @@ function run_search(e::Explorer, gen::Int, scope::String, re::Regex, paths::Bool
     root = e.state.root
     ix = current_index(c, root)
     source = "index"
-    if ix === nothing
+    if ix === nothing || folder_entry(ix, scope) === nothing
         # No index yet: one is being built. A folder below the root is walked
         # now (it is smaller); a search of the whole root waits for the index.
+        # So is one the index leaves out, like a network drive.
         if scope == root
             send(e; type = "search_status", gen = gen, indexing = true, found = index_slot(c, root).found[])
             return
@@ -626,20 +654,20 @@ clipboard_message(::Nothing) = nothing
 clipboard_message(c::Clipboard) = Dict{String,Any}("paths" => c.paths, "cut" => c.cut)
 
 function handle(e::Explorer, ::Val{:rename}, msg)
-    path = checked_path(e, msg["path"])
+    path = only(movable_paths(e, [msg["path"]]))
     op = rename_path(path, String(msg["name"]))
     done!(e, op; select = [String(msg["name"])])
 end
 
 function handle(e::Explorer, ::Val{:new_folder}, msg)
-    op = new_folder(current_dir(e))
+    op = new_folder(writable_dir(e, current_dir(e)))
     push!(context(e).history, op)
     send_undo(e)
     send_listing(e; select = [basename(only(op.paths))], rename = basename(only(op.paths)))
 end
 
 function handle(e::Explorer, ::Val{:trash}, msg)
-    paths = checked_paths(e, msg["paths"])
+    paths = movable_paths(e, msg["paths"])
     trash = context(e).history.trash
     items = TrashedItem[]
     try
@@ -655,7 +683,7 @@ end
 
 # Shift+Delete: after the browser's confirmation dialog, gone for good.
 function handle(e::Explorer, ::Val{:delete}, msg)
-    paths = checked_paths(e, msg["paths"])
+    paths = movable_paths(e, msg["paths"])
     for p in paths
         rm(p; recursive = true)
     end
@@ -671,7 +699,7 @@ end
 function handle(e::Explorer, ::Val{:paste}, msg)
     clip = context(e).clipboard
     clip === nothing && return
-    dest = checked_path(e, get(msg, "dest", current_dir(e)))
+    dest = writable_dir(e, get(msg, "dest", current_dir(e)))
     transfer(e, clip.paths, dest, clip.cut ? :move : :copy, msg) do
         # A cut is pasted once; a copy can be pasted again.
         clip.cut && (context(e).clipboard = nothing)
@@ -682,7 +710,7 @@ end
 # another a copy; Ctrl makes it a copy, Shift a move.
 function handle(e::Explorer, ::Val{:drop}, msg)
     paths = checked_paths(e, msg["paths"])
-    dest = checked_path(e, msg["dest"])
+    dest = writable_dir(e, msg["dest"])
     mode = String(msg["mode"])
     how = mode == "copy" ? :copy : mode == "move" ? :move :
           all(p -> same_device(dirname(p), dest), paths) ? :move : :copy
@@ -693,6 +721,7 @@ end
 # the work runs in a task that reports its progress and can be cancelled.
 function transfer(after, e::Explorer, paths::Vector{String}, dest::String, how::Symbol, msg)
     isempty(paths) && return
+    how === :move && movable_paths(e, paths)
     same = clashes(paths, dest)
     conflicts = Symbol(get(msg, "conflicts", "ask"))
     if !isempty(same) && conflicts === :ask
@@ -728,7 +757,7 @@ function ask_conflicts(e::Explorer, msg, same::Vector{String}, dest::String)
     reply(choice) = merge(msg, Dict{String,Any}("conflicts" => choice))
     names = length(same) <= 5 ? join(same, ", ") : join(same[1:4], ", ") * " and $(length(same) - 4) more"
     show_dialog(e, "Replace or skip files",
-        DOM.p("$(count_label(length(same))) in $(basename(dest)) already ", length(same) == 1 ? "has" : "have",
+        DOM.p("$(count_label(length(same))) in $(base_name(dest)) already ", length(same) == 1 ? "has" : "have",
               " the same name: ", DOM.b(names), "."; class = "bf-dialog-text"),
         DOM.div(dialog_button(e, "Replace", "bw-btn bw-btn-danger", reply("replace")),
                 dialog_button(e, "Skip these", "bw-btn bw-btn-secondary", reply("skip")),
@@ -755,7 +784,7 @@ function show_dialog(e::Explorer, title::String, content...)
 end
 
 function handle(e::Explorer, ::Val{:confirm_delete}, msg)
-    paths = checked_paths(e, msg["paths"])
+    paths = movable_paths(e, msg["paths"])
     what = length(paths) == 1 ? DOM.b(basename(only(paths))) : DOM.b(count_label(length(paths)))
     show_dialog(e, "Delete permanently?",
         DOM.p("Permanently delete ", what, "? This can't be undone."; class = "bf-dialog-text"),
@@ -786,11 +815,12 @@ function handle(e::Explorer, ::Val{:properties}, msg)
     if length(paths) == 1
         path = only(paths)
         st = lstat(path)
-        push!(rows, "Name" => basename(path), "Location" => dirname(path),
+        push!(rows, "Name" => base_name(path), "Location" => parent_dir(path),
               "Type" => islink(st) ? "Link to " * readlink(path) : kind_name(isdir(path) ? FolderKind() : file_kind(basename(path))),
-              "Size" => size, "Modified" => format_time(st.mtime), "Changed" => format_time(st.ctime),
-              "Permissions" => string(filemode(st) & 0o7777; base = 8, pad = 4),
-              "Owner" => string(st.uid, ":", st.gid))
+              "Size" => size, "Modified" => format_time(st.mtime), "Changed" => format_time(st.ctime))
+        # Windows has neither in this form.
+        Sys.iswindows() || push!(rows, "Permissions" => string(filemode(st) & 0o7777; base = 8, pad = 4),
+                                 "Owner" => string(st.uid, ":", st.gid))
     else
         push!(rows, "Items" => string(length(paths)), "Location" => dirname(first(paths)), "Size" => size)
     end
@@ -814,7 +844,7 @@ function handle(e::Explorer, ::Val{:upload_start}, msg)
     ids = String[f["id"] for f in msg["files"]]
     started = false
     try
-        dest = checked_path(e, msg["dest"])
+        dest = writable_dir(e, msg["dest"])
         isdir(dest) || error("$dest is not a folder")
         names = [check_name(String(f["name"])) for f in msg["files"]]
         batch = UploadBatch(dest, length(ids), String[])

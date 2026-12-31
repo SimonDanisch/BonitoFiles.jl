@@ -26,6 +26,7 @@ import TOML
 export explorer, FilesContext, files_context
 
 include("kinds.jl")
+include("paths.jl")
 include("listing.jl")
 include("userstate.jl")
 include("trash.jl")

@@ -92,15 +92,32 @@ const collator = new Intl.Collator(undefined, {
     numeric: true,
     sensitivity: "base"
 });
-function joinPath(dir, name) {
-    return dir === "/" ? "/" + name : dir + "/" + name;
-}
-function dirName(path) {
-    const i = path.lastIndexOf("/");
-    return i <= 0 ? "/" : path.slice(0, i);
-}
-function baseName(path) {
-    return path.slice(path.lastIndexOf("/") + 1);
+class Paths {
+    constructor(separator){
+        this.separator = separator;
+        this.drives = separator === "\\";
+    }
+    isDrive(path) {
+        return this.drives && /^[A-Za-z]:\\$/.test(path);
+    }
+    join(dir, name) {
+        if (this.drives && dir === "/") return name + this.separator;
+        return dir.endsWith(this.separator) ? dir + name : dir + this.separator + name;
+    }
+    dir(path) {
+        if (this.isDrive(path)) return "/";
+        const dir = path.slice(0, path.lastIndexOf(this.separator) + 1);
+        return dir === "/" || this.isDrive(dir) ? dir : dir.slice(0, -1);
+    }
+    base(path) {
+        if (path === "/") return this.drives ? "This PC" : "/";
+        return this.isDrive(path) ? path.slice(0, -1) : path.slice(path.lastIndexOf(this.separator) + 1);
+    }
+    relative(path, from) {
+        if (path === from) return ".";
+        const top = this.drives && from === "/" ? "" : this.join(from, "");
+        return path.startsWith(top) ? path.slice(top.length) : path;
+    }
 }
 function extension(name) {
     const i = name.lastIndexOf(".");
@@ -138,7 +155,7 @@ function countLabel(n) {
     return n === 1 ? "1 item" : `${n.toLocaleString()} items`;
 }
 class Entries {
-    constructor(msg, search){
+    constructor(msg, search, paths){
         this.search = search;
         this.names = msg.names;
         this.kinds = msg.kinds;
@@ -150,7 +167,7 @@ class Entries {
         this.dirIds = msg.dir_ids ?? null;
         const n = this.names.length;
         this.paths = new Array(n);
-        for(let i = 0; i < n; i++)this.paths[i] = joinPath(this.dirOf(i), this.names[i]);
+        for(let i = 0; i < n; i++)this.paths[i] = paths.join(this.dirOf(i), this.names[i]);
         this.index = new Map();
         for(let i = 0; i < n; i++)this.index.set(this.paths[i], i);
     }
@@ -245,6 +262,7 @@ class Explorer {
             preview_width: 360,
             sidebar_width: 200
         };
+        this.paths = new Paths("/");
         this.rootDir = "/";
         this.dir = null;
         this.listing = null;
@@ -341,12 +359,13 @@ class Explorer {
     }
     onSettings(msg) {
         Object.assign(this.view, msg.view);
+        this.paths = new Paths(msg.separator);
         this.rootDir = msg.root;
         this.applyView();
     }
     onListing(msg) {
         const same = msg.dir === this.dir;
-        const listing = new Entries(msg, false);
+        const listing = new Entries(msg, false, this.paths);
         this.listing = listing;
         if (!same) {
             this.dir = msg.dir;
@@ -357,7 +376,7 @@ class Explorer {
         this.setButton("forward", msg.can_forward);
         this.setButton("up", msg.can_up);
         if (document.activeElement !== this.el.pathInput) this.el.pathInput.value = this.dir;
-        this.el.searchInput.placeholder = `Search ${this.dir === "/" ? "/" : baseName(this.dir)} (regex)`;
+        this.el.searchInput.placeholder = `Search ${this.paths.base(this.dir)} (regex)`;
         if (this.search.active) return this.render();
         this.show(listing, {
             keep: same && msg.keep,
@@ -366,7 +385,7 @@ class Explorer {
         if (this.root.classList.contains("bf-page") && !this.root.contains(document.activeElement)) this.el.scroller.focus({
             preventScroll: true
         });
-        if (msg.rename) this.startRename(joinPath(this.dir, msg.rename));
+        if (msg.rename) this.startRename(this.paths.join(this.dir, msg.rename));
     }
     show(entries, { keep =false , select =null  } = {}) {
         const scrollTop = this.el.scroller.scrollTop;
@@ -382,7 +401,7 @@ class Explorer {
             this.anchor = this.focus = null;
             if (select && select.length) {
                 for (const name of select){
-                    const p = entries.search ? name : joinPath(entries.dir, name);
+                    const p = entries.search ? name : this.paths.join(entries.dir, name);
                     if (entries.index.has(p)) this.selected.add(p);
                 }
                 this.focus = this.anchor = this.selected.values().next().value ?? null;
@@ -548,7 +567,7 @@ class Explorer {
             p.name.textContent = e.names[i];
             p.name.title = e.names[i];
             const where = e.search ? e.dirOf(i) : "";
-            p.dir.textContent = !e.search ? "" : where === e.scope ? "." : where.startsWith(e.scope === "/" ? "/" : e.scope + "/") ? where.slice(e.scope === "/" ? 1 : e.scope.length + 1) : where;
+            p.dir.textContent = e.search ? this.paths.relative(where, e.scope) : "";
             p.dir.title = where;
             p.mtime.textContent = formatTime(e.mtimes[i]);
             p.type.textContent = e.typeName(i);
@@ -774,8 +793,8 @@ class Explorer {
         if (this.entries.isFolder(i)) return this.navigate(path);
         if (this.entries.search) {
             this.leaveSearch(true);
-            return this.navigate(dirName(path), [
-                baseName(path)
+            return this.navigate(this.paths.dir(path), [
+                this.paths.base(path)
             ]);
         }
         this.select(path);
@@ -813,7 +832,7 @@ class Explorer {
     }
     onSearchResults(msg) {
         if (msg.gen !== this.search.gen || !this.search.active) return;
-        const entries = new Entries(msg, true);
+        const entries = new Entries(msg, true, this.paths);
         entries.scope = msg.scope;
         this.search.results = entries;
         const shown = entries.length < msg.total ? ` (showing the first ${entries.length.toLocaleString()})` : "";
@@ -826,7 +845,7 @@ class Explorer {
     }
     onSearchStatus(msg) {
         if (msg.gen !== this.search.gen) return;
-        this.banner(`Indexing ${this.rootDir} for the first search: ${msg.found.toLocaleString()} entries so far… results show when it is done.`);
+        this.banner(`Indexing ${this.rootDir === "/" ? this.paths.base("/") : this.rootDir} for the first search: ${msg.found.toLocaleString()} entries so far… results show when it is done.`);
         this.show(new Entries({
             names: [],
             kinds: new Uint8Array(0),
@@ -835,7 +854,7 @@ class Explorer {
             mtimes: new Float64Array(0),
             dirs: [],
             dir_ids: new Int32Array(0)
-        }, true));
+        }, true, this.paths));
         clearTimeout(this.search.poll);
         this.search.poll = setTimeout(()=>{
             if (this.search.active && msg.gen === this.search.gen) this.send({
@@ -904,7 +923,7 @@ class Explorer {
     }
     completionText(k) {
         const item = this.completion.items[k];
-        return this.completion.base + item.name + (item.folder ? "/" : "");
+        return this.completion.base + item.name + (item.folder ? this.paths.separator : "");
     }
     highlightCompletion(k) {
         const rows = this.el.complete.children;
@@ -942,7 +961,7 @@ class Explorer {
             const text = open && this.completion.active >= 0 ? this.completionText(this.completion.active) : this.el.pathInput.value;
             this.closeCompletion();
             this.leaveSearch(false);
-            this.navigate(text.length > 1 ? text.replace(/\/+$/, "") : text);
+            this.navigate(text);
             this.el.scroller.focus();
         } else if (ev.key === "Escape") {
             if (open) this.closeCompletion();
@@ -1070,7 +1089,7 @@ class Explorer {
         if (!cell) return;
         const input = document.createElement("input");
         input.className = "bf-rename";
-        input.value = baseName(path);
+        input.value = this.paths.base(path);
         input.spellcheck = false;
         cell.parts.name.replaceChildren(input);
         cell.classList.add("bf-renaming");
@@ -1083,8 +1102,8 @@ class Explorer {
             this.renameDone = null;
             cell.classList.remove("bf-renaming");
             const to = input.value.trim();
-            cell.parts.name.textContent = baseName(path);
-            if (commit && to && to !== baseName(path)) this.send({
+            cell.parts.name.textContent = this.paths.base(path);
+            if (commit && to && to !== this.paths.base(path)) this.send({
                 type: "rename",
                 path,
                 name: to
@@ -1850,5 +1869,6 @@ function ago(seconds) {
     if (seconds < 129600) return `${Math.round(seconds / 3600)} hours ago`;
     return `${Math.round(seconds / 86400)} days ago`;
 }
+export { Paths as Paths };
 export { Explorer as Explorer };
 

@@ -44,7 +44,7 @@ function preview(session::Session, cache::ThumbnailCache, path::String)
     ispath(st) || return preview_message("$(basename(path)) is gone")
     kind = isdir(st) ? FolderKind() : file_kind(basename(path))
     details = isdir(st) ? kind_name(kind) : string(kind_name(kind), " · ", format_size(filesize(st)))
-    head = DOM.div(DOM.div(basename(path); class = "bf-pv-name", title = path),
+    head = DOM.div(DOM.div(base_name(path); class = "bf-pv-name", title = path),
                    DOM.div(details, " · ", format_time(st.mtime); class = "bf-pv-meta");
                    class = "bf-pv-head")
     body = try
@@ -73,7 +73,7 @@ end
 preview_message(text) = DOM.div(text; class = "bf-pv-message")
 
 function preview_body(::FolderKind, session, cache, path, st)
-    n = length(Base.Filesystem._readdirx(path))
+    n = length(read_folder(path))
     return preview_message(n == 1 ? "1 item" : "$n items")
 end
 

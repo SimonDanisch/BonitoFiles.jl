@@ -104,7 +104,9 @@ end
         pdf = write_pdf(joinpath(dir, "first.pdf"))
         small = joinpath(dir, "small.bmp")
         write(small, "BM, a picture the browser draws itself")
-        withenv("PATH" => "") do
+        # Without its system folder, Windows starts no program at all.
+        bare_path = Sys.iswindows() ? joinpath(ENV["SystemRoot"], "System32") : ""
+        withenv("PATH" => bare_path) do
             @test find_tool(bare.tools, "pdftoppm") === nothing
             drawn = thumbnail(bare, small, 64)
             @test drawn.mime == "image/bmp" && drawn.data == read(small)

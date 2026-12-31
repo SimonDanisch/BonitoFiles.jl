@@ -47,10 +47,12 @@ function FilesContext(; cache::AbstractString = default_cache_dir(), state::Abst
 end
 
 default_cache_dir() =
+    Sys.iswindows() ? joinpath(get(ENV, "LOCALAPPDATA", joinpath(homedir(), "AppData", "Local")), "BonitoFiles") :
     Sys.isapple() ? joinpath(homedir(), "Library", "Caches", "BonitoFiles") :
     joinpath(get(ENV, "XDG_CACHE_HOME", joinpath(homedir(), ".cache")), "BonitoFiles")
 
 default_state_file() =
+    Sys.iswindows() ? joinpath(get(ENV, "APPDATA", joinpath(homedir(), "AppData", "Roaming")), "BonitoFiles", "state.json") :
     Sys.isapple() ? joinpath(homedir(), "Library", "Application Support", "BonitoFiles", "state.json") :
     joinpath(get(ENV, "XDG_DATA_HOME", joinpath(homedir(), ".local", "share")), "BonitoFiles", "state.json")
 

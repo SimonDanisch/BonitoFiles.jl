@@ -19,7 +19,8 @@ server = Bonito.Server(explorer(homedir()), "127.0.0.1", 8080)
 Then open `http://127.0.0.1:8080`. [`explorer`](@ref) returns a Bonito `App`, so
 it also works anywhere else an app does: displayed in VS Code or a notebook,
 put into another app's page, or returned from `bt_julia_eval` in BonitoAgents
-(⤢ opens it in a tab of its own). `explorer("/")` shows the whole disk.
+(⤢ opens it in a tab of its own). `explorer("/")` shows the whole disk, on Windows
+all drives.
 
 The explorer can do anything to the files that the Julia process can. It has
 no users or permissions of its own: only serve it where the people who can

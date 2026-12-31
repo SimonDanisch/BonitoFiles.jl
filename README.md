@@ -43,4 +43,4 @@ users or permissions of its own. See the
 [documentation](https://SimonDanisch.github.io/BonitoFiles.jl/dev/) for
 serving it, the shortcuts, and how search and thumbnails work.
 
-BonitoFiles runs on Linux and macOS (Windows has no trash support yet).
+BonitoFiles runs on Linux, macOS and Windows.

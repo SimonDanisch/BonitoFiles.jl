@@ -123,12 +123,19 @@ function free_name(dir::String, name::String; copy::Bool = false)
     return candidate
 end
 
-"A name a person may give a file: not empty, no '/', not '.' or '..'."
+"A name a person may give a file: not empty, no '/', not '.' or '..', and what else Windows forbids there."
 function check_name(name::AbstractString)
     isempty(strip(name)) && throw(ArgumentError("a name can't be empty"))
-    '/' in name && throw(ArgumentError("a name can't contain '/'"))
-    '\0' in name && throw(ArgumentError("a name can't contain a NUL character"))
+    for c in (Sys.iswindows() ? "\\/:*?\"<>|" : "/")
+        c in name && throw(ArgumentError("a name can't contain '$c'"))
+    end
+    any(Sys.iswindows() ? iscntrl : ==('\0'), name) && throw(ArgumentError("a name can't contain control characters"))
     name in (".", "..") && throw(ArgumentError("a name can't be '$name'"))
+    if Sys.iswindows()
+        endswith(name, r"[. ]") && throw(ArgumentError("a name can't end with a dot or a space on Windows"))
+        # Devices, whatever comes after the dot.
+        occursin(r"^(con|prn|aux|nul|com\d|lpt\d)(\.|$)"i, name) && throw(ArgumentError("'$name' is a device on Windows"))
+    end
     return String(name)
 end
 
@@ -179,8 +186,8 @@ function tree_size(path::String)
     islink(st) && return 0.0
     isdir(st) || return Float64(filesize(st))
     total = 0.0
-    for e in Base.Filesystem._readdirx(path)
-        total += tree_size(joinpath(path, e.name))
+    for e in read_folder(path)
+        total += tree_size(join_path(path, e.name))
     end
     return total
 end
@@ -213,7 +220,7 @@ end
 function copy_tree(src::String, dst::String, p::Progress)
     st = lstat(src)
     if islink(st)
-        symlink(readlink(src), dst)
+        symlink(readlink(src), dst; dir_target = isdir(src))
     elseif isdir(st)
         mkdir(dst; mode = filemode(st) & 0o7777)
         for e in Base.Filesystem._readdirx(src)

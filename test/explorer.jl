@@ -33,6 +33,8 @@ function eventually(f; timeout = 10)
     return true
 end
 
+const SEPARATOR = Base.Filesystem.path_separator
+
 labels(t) = inner_texts(t[".bf-cell:not([hidden]) .bf-label"])
 selected(t) = inner_texts(t[".bf-cell.bf-selected:not([hidden]) .bf-label"])
 current(t) = input_value(t[".bf-path-input"])
@@ -60,6 +62,50 @@ end
     @test starting_view(dir, :mosaic) == Dict("layout" => "grid")
     @test isempty(starting_view(dir, :last))
     @test_throws ArgumentError explorer(dir; layout = :tiles)
+end
+
+# The page's rules for both kinds of paths, whatever machine this is.
+function check_browser_paths(t)
+    paths(separator, call) = evaluate(t, """(async () => {
+        const url = performance.getEntriesByType('resource').map(r => r.name).find(n => n.includes('explorer'));
+        const p = new (await import(url)).Paths($(repr(separator)));
+        return $call; })()""")
+    @test paths("/", "[p.join('/', 'a'), p.join('/a', 'b'), p.dir('/a/b'), p.dir('/a'), p.base('/a/b'), p.base('/')]") ==
+          ["/a", "/a/b", "/a", "/", "b", "/"]
+    @test paths("/", "[p.relative('/a', '/a'), p.relative('/a/b/c', '/a'), p.relative('/a', '/')]") == [".", "b/c", "a"]
+    @test paths("\\", raw"[p.join('/', 'C:'), p.join('C:\\', 'a'), p.join('C:\\a', 'b')]") == ["C:\\", "C:\\a", "C:\\a\\b"]
+    @test paths("\\", raw"[p.dir('C:\\a\\b'), p.dir('C:\\a'), p.dir('C:\\')]") == ["C:\\a", "C:\\", "/"]
+    @test paths("\\", raw"[p.base('C:\\a'), p.base('C:\\'), p.base('/')]") == ["a", "C:", "This PC"]
+    @test paths("\\", raw"[p.relative('C:\\a', 'C:\\'), p.relative('C:\\a', '/'), p.relative('C:\\a\\b\\c', 'C:\\a')]") ==
+          ["a", "C:\\a", "b\\c"]
+end
+
+# Windows: `explorer("/")` is all drives, and the drives themselves stay as they are.
+function check_drives(browser, ctx)
+    port = free_port()
+    server = Bonito.Server(explorer("/"; context = ctx), "127.0.0.1", port)
+    try
+        new_tab(browser; url = "http://127.0.0.1:$port/", viewport = (1300, 800)) do t
+            @test eventually(() -> "C:" in labels(t); timeout = 30)
+            @test current(t) == "/"
+            pick(t, "C:")
+            press(t, "Delete")
+            @test eventually(() -> isvisible(t[".bf-error"]))
+            @test occursin("C: can't be moved, renamed or deleted", inner_text(t[".bf-error"]))
+            open_item(t, "C:")
+            @test eventually(() -> current(t) == "C:\\" && "Windows" in labels(t))
+            press(t, "Alt+ArrowUp")
+            @test eventually(() -> current(t) == "/" && selected(t) == ["C:"])
+            # As one types it: any case, any slash.
+            press(t, "Control+l")
+            press(t, "Control+a")
+            type_text(t, "c:/windows/system32"; human = false)
+            press(t, "Enter")
+            @test eventually(() -> lowercase(current(t)) == "c:\\windows\\system32" && startswith(current(t), "C:\\Windows"); timeout = 30)
+        end
+    finally
+        close(server)
+    end
 end
 
 @testset "explorer in a browser" begin
@@ -100,10 +146,10 @@ end
                     press(t, "Control+l")
                     @test evaluate(t, "document.activeElement === document.querySelector('.bf-path-input')")
                     press(t, "End")
-                    type_text(t, "/fol"; human = false)
+                    type_text(t, SEPARATOR * "fol"; human = false)
                     @test eventually(() -> inner_texts(t[".bf-complete-item"]) == ["folder a", "folder b"])
                     press(t, "Tab")
-                    @test eventually(() -> current(t) == at("folder a") * "/")
+                    @test eventually(() -> current(t) == at("folder a") * SEPARATOR)
                     press(t, "Enter")
                     @test eventually(() -> labels(t) == ["inner.txt"])
                     # A path typed whole, the way one pastes it.
@@ -429,6 +475,9 @@ end
                         @test eventually(() -> isvisible(small[".bf-preview"]))
                     end
                 end
+
+                @testset "paths of both kinds" check_browser_paths(t)
+                Sys.iswindows() && @testset "drives" check_drives(browser, ctx)
 
                 errors = filter(m -> m.level === :error, console_messages(t))
                 @test isempty(errors)

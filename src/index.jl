@@ -32,7 +32,7 @@ function entry_path(ix::FileIndex, i::Integer)
         push!(parts, entry_name(ix, i))
         i = ix.parents[i]
     end
-    return isempty(parts) ? ix.root : joinpath(ix.root, reverse!(parts)...)
+    return foldl(join_path, reverse!(parts); init = ix.root)
 end
 
 # ── Walking ─────────────────────────────────────────────────────────────────
@@ -57,8 +57,14 @@ const SKIPPED_FILESYSTEMS = Set(["proc", "sysfs", "devtmpfs", "devpts", "cgroup"
 
 Where an index walk does not go: kernel and network filesystems (from
 /proc/mounts), and btrfs snapshots (`/.snapshots`, a copy of the system each).
+On Windows network drives, the recycle bins and the system's own folders.
 """
 function skipped_paths()
+    if Sys.iswindows()
+        tops = [join_path(TOP, d.name) for d in drives()]
+        system = ["\$Recycle.Bin", "\$RECYCLE.BIN", "System Volume Information"]
+        return Set([filter(t -> drive_type(t) === :network, tops); [joinpath(t, name) for t in tops for name in system]])
+    end
     skip = Set(["/proc", "/sys", "/dev", "/run", "/.snapshots"])
     Sys.islinux() && isfile("/proc/mounts") || return skip
     for line in eachline("/proc/mounts")
@@ -75,7 +81,7 @@ unescape_mount(s) = replace(s, r"\\([0-7]{3})" => m -> string(Char(parse(Int, m[
 function walk_folder(path::String, name::String, skip::Set{String}, unreadable::Threads.Atomic{Int},
                      count::Threads.Atomic{Int})
     entries = try
-        Base.Filesystem._readdirx(path)
+        read_folder(path)
     catch e
         e isa Base.IOError || rethrow()
         Threads.atomic_add!(unreadable, 1)
@@ -86,13 +92,13 @@ function walk_folder(path::String, name::String, skip::Set{String}, unreadable::
     files = String[]
     for e in entries
         # A link is listed, never followed: a link to `/` would walk the disk again.
-        if isdir(e) && !islink(e) && !(joinpath(path, e.name) in skip)
+        if isdir(e) && !islink(e) && !(join_path(path, e.name) in skip)
             push!(subdirs, e.name)
         else
             push!(files, e.name)
         end
     end
-    tasks = [Threads.@spawn walk_folder(joinpath(path, d), d, skip, unreadable, count) for d in subdirs]
+    tasks = [Threads.@spawn walk_folder(join_path(path, d), d, skip, unreadable, count) for d in subdirs]
     return WalkedFolder(name, fetch.(tasks), files)
 end
 
@@ -174,10 +180,9 @@ end
 # has no such folder. A folder's children follow it; a child folder's subtree
 # is skipped in one step.
 function folder_entry(ix::FileIndex, path::String)
-    path == ix.root && return Int32(0)
     within(ix.root, path) || return nothing
     i = Int32(0)
-    for part in split(relpath(path, ix.root), '/')
+    for part in names_below(ix.root, path)
         j = i + Int32(1)
         last = i == 0 ? Int32(length(ix)) : ix.ends[i]
         found = nothing
@@ -214,7 +219,7 @@ function Base.iterate(w::PathWalk, state = nothing)
         end
         for k in eachindex(stack)
             f = first(stack[k])
-            stack[k] = f => joinpath(k == 1 ? w.ix.root : last(stack[k-1]), entry_name(w.ix, f))
+            stack[k] = f => join_path(k == 1 ? w.ix.root : last(stack[k-1]), entry_name(w.ix, f))
         end
     else
         i, stack = state
@@ -224,7 +229,7 @@ function Base.iterate(w::PathWalk, state = nothing)
     while !isempty(stack) && first(stack[end]) != parent
         pop!(stack)
     end
-    path = joinpath(isempty(stack) ? w.ix.root : last(stack[end]), entry_name(w.ix, i))
+    path = join_path(isempty(stack) ? w.ix.root : last(stack[end]), entry_name(w.ix, i))
     w.ix.folders[i] && push!(stack, Int32(i) => path)
     return (i, path), (i + 1, stack)
 end
@@ -233,7 +238,7 @@ end
     search(ix, scope, regex; paths = false, limit = 50_000) -> (matches, total)
 
 The entries under folder `scope` whose name (or, with `paths`, whose full path)
-`regex` matches: up to `limit` entry indices in index order, and how many
+`regex` matches (a path with `/` between its names, on Windows too): up to `limit` entry indices in index order, and how many
 matched in all. `nothing` when `scope` is not in the index.
 """
 function search(ix::FileIndex, scope::String, re::Regex; paths::Bool = false, limit::Int = 50_000)
@@ -245,7 +250,7 @@ function search(ix::FileIndex, scope::String, re::Regex; paths::Bool = false, li
     found = Vector{Vector{Int32}}(undef, length(chunks))
     @sync for (k, chunk) in enumerate(chunks)
         Threads.@spawn found[k] = paths ?
-            Int32[i for (i, path) in PathWalk(ix, chunk) if occursin(re, path)] :
+            Int32[i for (i, path) in PathWalk(ix, chunk) if occursin(re, slashed(path))] :
             Int32[i for i in chunk if occursin(re, entry_name(ix, i))]
     end
     total = sum(length, found)

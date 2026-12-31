@@ -1,6 +1,7 @@
 # Deleting is moving to the trash, where the desktop's own trash can shows it
 # and an undo puts it back. Linux follows the freedesktop.org trash spec (the
-# one KDE, GNOME and every file manager there share); macOS uses ~/.Trash.
+# one KDE, GNOME and every file manager there share); macOS uses ~/.Trash;
+# Windows has a recycle bin on every drive.
 #
 # A trash is always on the same filesystem as what goes in, so putting
 # something in is a rename: instant for a folder of any size, and a file is
@@ -25,10 +26,30 @@ struct MacTrash <: Trash
 end
 MacTrash() = MacTrash(joinpath(homedir(), ".Trash"))
 
-system_trash() = Sys.isapple() ? MacTrash() : Sys.islinux() ? FreedesktopTrash() :
+"""
+    WindowsTrash(user)
+
+Windows' recycle bin, in the format of Windows 10 and later: in
+`<drive>\\\$Recycle.Bin\\<user>`, the user by their security identifier, a deleted
+item is `\$R` and six characters, and its `\$I` file says what it was.
+
+It is written directly, not through the shell: the shell deletes what it finds
+no room for in the bin for good, and does not say where it put the rest.
+"""
+struct WindowsTrash <: Trash
+    user::String
+end
+# Windows' own whoami: with Git's tools in the PATH there is another one.
+function WindowsTrash()
+    whoami = joinpath(ENV["SystemRoot"], "System32", "whoami.exe")
+    line = readchomp(`$whoami /user /fo csv /nh`)       # "machine\name","S-1-5-21-..."
+    return WindowsTrash(strip(last(split(line, ',')), ['"', ' ']))
+end
+
+system_trash() = Sys.iswindows() ? WindowsTrash() : Sys.isapple() ? MacTrash() : Sys.islinux() ? FreedesktopTrash() :
     error("BonitoFiles has no trash for $(Sys.KERNEL) yet")
 
-"Something in the trash: where it came from, where it is, and its freedesktop info file."
+"Something in the trash: where it came from, where it is, and the file that says so (none on macOS)."
 struct TrashedItem
     original::String
     location::String
@@ -40,7 +61,7 @@ end
 function mount_top(path::String)
     dev = stat(path).device
     dir = path
-    while dir != "/"
+    while !is_top(dir)
         up = dirname(dir)
         stat(up).device == dev || return dir
         dir = up
@@ -75,6 +96,27 @@ function trash_dir(t::MacTrash, path::String)
     dir = joinpath(mount_top(dirname(path)), ".Trashes", string(Base.Libc.getuid()))
     mkpath(dir; mode = 0o700)
     return dir
+end
+
+function trash_dir(t::WindowsTrash, path::String)
+    top = mount_top(dirname(path))
+    # As in Windows' own Explorer: no bin on a USB stick or a network drive.
+    drive_type(top) === :fixed ||
+        error("$(base_name(top)) has no recycle bin: Shift+Del deletes there, for good")
+    bin = joinpath(top, "\$Recycle.Bin", t.user)
+    isdir(bin) || make_recycle_bin(bin)
+    return bin
+end
+
+# What makes Windows show the folder as the recycle bin.
+function make_recycle_bin(bin::String)
+    mkpath(bin)
+    ini = joinpath(bin, "desktop.ini")
+    write(ini, "[.ShellClassInfo]\r\nCLSID={645FF040-5081-101B-9F08-00AA002F954E}\r\n")
+    hidden_system = 0x02 | 0x04
+    for path in (dirname(bin), bin, ini)
+        Base.windowserror(:SetFileAttributesW, 0 == @ccall "kernel32".SetFileAttributesW(path::Cwstring, hidden_system::UInt32)::Cint)
+    end
 end
 
 # Percent-encoding for the info file's Path: everything but unreserved
@@ -154,6 +196,36 @@ function trash!(t::MacTrash, path::AbstractString)
     end
     Base.Filesystem.rename(path, location)
     return TrashedItem(path, location, nothing)
+end
+
+# The `$I` file: a version, the size, when it was deleted (in 100 ns since 1601)
+# and the path it had, in UTF-16 with its length in front.
+function write_recycle_info(io::IO, path::String, size::Real; deleted::Real = time())
+    name = transcode(UInt16, path * '\0')
+    write(io, htol(Int64(2)), htol(round(Int64, size)), htol(round(Int64, (deleted + 11_644_473_600) * 1.0e7)),
+          htol(Int32(length(name))), htol.(name))
+end
+
+function trash!(t::WindowsTrash, path::AbstractString)
+    path = String(path)
+    ispath(path) || islink(path) || throw(ArgumentError("$path does not exist"))
+    dir = trash_dir(t, path)
+    ext = splitext(basename(path))[2]
+    size = tree_size(path)
+    random_id() = String(rand(['A':'Z'; '0':'9'], 6))
+    id = random_id()
+    while ispath(joinpath(dir, "\$I" * id * ext))
+        id = random_id()
+    end
+    info, location = joinpath(dir, "\$I" * id * ext), joinpath(dir, "\$R" * id * ext)
+    open(io -> write_recycle_info(io, path, size), info, "w")
+    try
+        Base.Filesystem.rename(path, location)
+    catch
+        rm(info)        # of a move that did not happen
+        rethrow()
+    end
+    return TrashedItem(path, location, info)
 end
 
 """

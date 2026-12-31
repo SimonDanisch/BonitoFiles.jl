@@ -65,8 +65,8 @@ A [`FilesContext`](@ref) holds what all explorers in a Julia process share:
 
 | | |
 |:--|:--|
-| `cache` | thumbnails and search indexes (`~/.cache/BonitoFiles` on Linux) |
-| `state` | favorites, most used folders and view settings (`~/.local/share/BonitoFiles/state.json` on Linux) |
+| `cache` | thumbnails and search indexes (`~/.cache/BonitoFiles` on Linux, `%LOCALAPPDATA%\BonitoFiles` on Windows) |
+| `state` | favorites, most used folders and view settings (`~/.local/share/BonitoFiles/state.json` on Linux, `%APPDATA%\BonitoFiles\state.json` on Windows) |
 | `trash` | where Delete moves things (the system's trash) |
 | the undo history | so Ctrl+Z works across explorers |
 | the clipboard | copy in one explorer, paste in another |
@@ -113,10 +113,13 @@ whole. Text, code, Markdown, CSV and notebooks are read on the Julia side
 ## Deleting and undoing
 
 Delete moves the selection to the trash: the freedesktop trash on Linux (the
-one desktop file managers use), `~/.Trash` on macOS. Ctrl+Z restores it.
-Shift+Delete deletes for good, after asking. Renames, new folders, moves,
-copies and uploads can be undone and redone too (Ctrl+Z, Ctrl+Y). Windows has
-no trash support yet.
+one desktop file managers use), `~/.Trash` on macOS, the recycle bin on Windows.
+Ctrl+Z restores it. Shift+Delete deletes for good, after asking. Renames, new
+folders, moves, copies and uploads can be undone and redone too (Ctrl+Z, Ctrl+Y).
+
+As in Windows' own Explorer, USB sticks and network drives there have no recycle
+bin: Delete says so, and Shift+Delete deletes. A drive itself can't be moved,
+renamed or deleted.
 
 A paste where names are taken asks whether to replace, skip or keep both
 (`name (2).ext`); a copy into the same folder is named `name - Copy.ext`.

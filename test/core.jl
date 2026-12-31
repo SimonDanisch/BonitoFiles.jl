@@ -5,7 +5,8 @@ using BonitoFiles: list_dir, FreedesktopTrash, trash!, restore!, History, undo!,
     rename_path, new_folder, paste_targets, copy_paths, move_paths, Progress, combine, free_name, clashes,
     build_index, search, entry_path, save, load_index, folder_entry, UserState, record_visit!, most_used,
     pin!, unpin!, move_pin!, load_user_state, kind_code, file_kind, ImageKind, FolderKind, FLAG_LINK,
-    FLAG_BROKEN, FLAG_HIDDEN, cancel!, Cancelled, label, referenced_file
+    FLAG_BROKEN, FLAG_HIDDEN, cancel!, Cancelled, label, referenced_file, clean_path, within, base_name,
+    parent_dir, join_path, names_below, is_top, spelled_on_disk, check_name, write_recycle_info, WindowsTrash
 
 # A small tree: a/b/c.txt, a/img.png, notes.md, .hidden, a link and a broken link.
 function make_tree(root)
@@ -14,9 +15,53 @@ function make_tree(root)
     write(joinpath(root, "a", "img.png"), rand(UInt8, 100))
     write(joinpath(root, "notes.md"), "# Notes\n")
     write(joinpath(root, ".hidden"), "")
-    symlink(joinpath(root, "a"), joinpath(root, "link"))
-    symlink(joinpath(root, "nowhere"), joinpath(root, "broken"))
+    # On Windows junctions, which need no special rights.
+    symlink(joinpath(root, "a"), joinpath(root, "link"); dir_target = true)
+    symlink(joinpath(root, "nowhere"), joinpath(root, "broken"); dir_target = true)
     return root
+end
+
+@testset "paths" begin
+    home = homedir()
+    @test clean_path("~") == home && clean_path("~/") == home
+    @test clean_path(joinpath(home, "a", "..", "b") * "/") == joinpath(home, "b")
+    @test clean_path("/") == "/" && is_top("/")
+    @test within("/", home) && within(home, home) && within(home, joinpath(home, "b"))
+    @test !within(joinpath(home, "a"), joinpath(home, "ab")) && !within(joinpath(home, "a"), home)
+    @test names_below(home, joinpath(home, "a", "b")) == ["a", "b"] && isempty(names_below(home, home))
+    if Sys.iswindows()
+        @test clean_path("c:") == clean_path("c:/") == clean_path("C:\\") == "C:\\"
+        @test clean_path("c:/Users//x/../y/") == "C:\\Users\\y" && clean_path("\\") == "/"
+        @test clean_path("\\\\server\\share\\") == "\\\\server\\share"
+        @test is_top("C:\\") && is_top("\\\\server\\share") && !is_top("C:\\Users")
+        @test parent_dir("C:\\Users") == "C:\\" && parent_dir("C:\\") == "/"
+        @test (base_name("C:\\Users"), base_name("C:\\"), base_name("/")) == ("Users", "C:", "This PC")
+        @test join_path("/", "C:") == "C:\\" && join_path("C:\\", "Users") == "C:\\Users"
+        @test within("C:\\", "c:\\users") && within("C:\\Users", "c:\\users\\x") && !within("C:\\", "D:\\")
+        @test names_below("/", "C:\\Users\\x") == ["C:", "Users", "x"] && names_below("C:\\", "C:\\Users") == ["Users"]
+        # The computer's folder of drives.
+        computer = list_dir("/")
+        @test "C:" in computer.names && all(==(kind_code(FolderKind())), computer.kinds) && all(iszero, computer.flags)
+    else
+        @test parent_dir("/usr") == "/" && parent_dir("/") == "/"
+        @test base_name("/usr/lib") == "lib" && base_name("/") == "/"
+        @test names_below("/", "/usr/lib") == ["usr", "lib"]
+    end
+    dir = mktempdir()
+    mkdir(joinpath(dir, "Mixed Case"))
+    @test spelled_on_disk(joinpath(dir, "Mixed Case")) == joinpath(dir, "Mixed Case")
+    # Only where the disk finds it in another case too.
+    ispath(joinpath(dir, "mixed case")) && @test spelled_on_disk(joinpath(dir, "mixed case")) == joinpath(dir, "Mixed Case")
+end
+
+@testset "names" begin
+    @test check_name("a b.txt") == "a b.txt"
+    for bad in ("", " ", ".", "..", "a/b", "a\0b")
+        @test_throws ArgumentError check_name(bad)
+    end
+    for name in ("a\\b", "a:b", "a?", "end.", "con", "NUL.txt", "a\nb")
+        Sys.iswindows() ? (@test_throws ArgumentError check_name(name)) : (@test check_name(name) == name)
+    end
 end
 
 @testset "listing" begin
@@ -41,7 +86,8 @@ end
     @test all(lb.sizes[i] == parse(Int, lb.names[i][2:end-4]) for i in 1:3000)
 end
 
-@testset "trash" begin
+# Its paths are Linux ones.
+Sys.iswindows() || @testset "trash" begin
     root = make_tree(mktempdir())
     t = FreedesktopTrash(joinpath(root, "Trash"))
     item = trash!(t, joinpath(root, "a"))
@@ -66,6 +112,37 @@ end
     @test occursin("Path=" * root * "/%C3%A4%20b%25.txt", read(trash!(t, odd).info, String))
     # A broken link can be trashed too.
     @test !islink(joinpath(root, "broken")) || (trash!(t, joinpath(root, "broken")); !islink(joinpath(root, "broken")))
+end
+
+@testset "the record of a recycled item" begin
+    io = IOBuffer()
+    write_recycle_info(io, "C:\\ä b.txt", 5; deleted = 0)
+    seekstart(io)
+    @test read(io, Int64) == 2 && read(io, Int64) == 5
+    @test read(io, Int64) == 116_444_736_000_000_000        # 1970, in 100 ns since 1601
+    n = read(io, Int32)
+    @test transcode(String, read!(io, Vector{UInt16}(undef, n))) == "C:\\ä b.txt\0" && eof(io)
+end
+
+# The real one: what Windows itself says is in it.
+Sys.iswindows() && @testset "the recycle bin" begin
+    recycled() = split(read(`powershell -NoProfile -Command "[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Shell.Application).NameSpace(10).Items() | ForEach-Object { \$_.ExtendedProperty('System.Recycle.DeletedFrom') + '|' + \$_.Name + '|' + \$_.Size }"`, String), r"\r?\n"; keepempty = false)
+    root = make_tree(mktempdir())
+    t = WindowsTrash()
+    @test startswith(t.user, "S-1-")
+    folder = joinpath(root, "ä folder")
+    mv(joinpath(root, "a"), folder)
+    items = [trash!(t, folder), trash!(t, joinpath(root, "notes.md"))]
+    @test !ispath(folder) && !ispath(joinpath(root, "notes.md"))
+    # Windows shows both, with where they were.
+    shown = recycled()
+    from = basename(root)
+    @test any(l -> occursin(from, l) && occursin("|ä folder|", l), shown)
+    @test any(l -> occursin(from, l) && occursin(r"\|notes(\.md)?\|8$", l), shown)
+    foreach(restore!, items)
+    @test read(joinpath(folder, "b", "c.txt"), String) == "hello" && isfile(joinpath(root, "notes.md"))
+    @test !any(l -> occursin(from, l), recycled())
+    @test !any(i -> ispath(i.location) || ispath(i.info), items)
 end
 
 @testset "undo and redo" begin
@@ -152,8 +229,8 @@ end
     @test sort([entry_path(ix, i) for i in 1:length(ix) if ix.folders[i]]) == [joinpath(root, "a"), joinpath(root, "a", "b")]
     # Every subtree is the range after its folder.
     b = folder_entry(ix, joinpath(root, "a", "b"))
-    @test all(startswith(entry_path(ix, i), joinpath(root, "a", "b") * "/") for i in b+1:ix.ends[b])
-    @test folder_entry(ix, joinpath(root, "nope")) === nothing
+    @test all(startswith(entry_path(ix, i), joinpath(root, "a", "b", "")) for i in b+1:ix.ends[b])
+    @test folder_entry(ix, joinpath(root, "nope")) === nothing && folder_entry(ix, root) == 0
 
     matches, total = search(ix, root, r"file4\d\d\d\.jl$")
     @test total == 1000 && length(matches) == 1000
@@ -214,11 +291,12 @@ end
     mkpath(joinpath(dir, "textures"))
     write(joinpath(dir, "textures", "sp_luk.JPG"), "")
     write(joinpath(dir, "Wall Map.png"), "")
-    @test referenced_file(dir, "textures/sp_luk.JPG") == joinpath(dir, "textures", "sp_luk.JPG")
+    texture = joinpath(dir, "textures", "sp_luk.JPG")
+    @test referenced_file(dir, "textures/sp_luk.JPG") == texture
     # Made on Windows: another case, backslashes, an escaped space.
-    @test referenced_file(dir, "TEXTURES/SP_LUK.jpg") === nothing
-    @test referenced_file(dir, "textures/SP_LUK.jpg") == joinpath(dir, "textures", "sp_luk.JPG")
-    @test referenced_file(dir, "textures\\SP_LUK.JPG") == joinpath(dir, "textures", "sp_luk.JPG")
-    @test referenced_file(dir, "wall%20map.PNG") == joinpath(dir, "Wall Map.png")
+    Sys.islinux() && @test referenced_file(dir, "TEXTURES/SP_LUK.jpg") === nothing
+    @test samefile(referenced_file(dir, "textures/SP_LUK.jpg"), texture)
+    @test samefile(referenced_file(dir, "textures\\SP_LUK.JPG"), texture)
+    @test samefile(referenced_file(dir, "wall%20map.PNG"), joinpath(dir, "Wall Map.png"))
     @test referenced_file(dir, "missing.png") === nothing
 end
